@@ -1,7 +1,7 @@
 # Hotel Housekeeping Automation
 
 ## 🎬 Demo Video
-[Download the workflow demonstration](https://github.com/Fynnjns/hotel-housekeeping-automation/releases/download/v1.0.0/DEMO-Video.mov)
+[Download the workflow demonstration](https://github.com/Fynnjns/hotel-housekeeping-automation/releases/download/v1.0.0/hotel-housekeeping-demo.mov)
 
 A reproducible n8n portfolio project that turns hotel reservation records into a daily housekeeping schedule and synchronizes it with Google Calendar.
 
