@@ -1,0 +1,398 @@
+{
+  "name": "Hotel Housekeeping Automation | Demo",
+  "nodes": [
+    {
+      "name": "Manual Test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        240
+      ],
+      "id": "52fd84d0-76e4-4a1b-9f00-000000000001",
+      "parameters": {}
+    },
+    {
+      "name": "Read Hotel Bookings",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        240,
+        240
+      ],
+      "id": "52fd84d0-76e4-4a1b-9f00-000000000002",
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_DEMO_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Bookings",
+          "mode": "name"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Validate & Schedule Cleaning",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        240
+      ],
+      "id": "52fd84d0-76e4-4a1b-9f00-000000000003",
+      "parameters": {
+        "jsCode": "// Input: one row per booking from the Bookings tab. No guest data or AI required.\nconst rows = $input.all().map(i => i.json).filter(r => ['booking_id','room','check_in','check_out','room_type','booking_status'].some(k => String(r[k] ?? '').trim() !== ''));\nif (rows.some(r => !String(r.booking_id ?? '').trim())) throw new Error('Booking row without booking_id. No plan written.');\nconst seen = new Set();\nconst durationByType = { standard: 30, double: 45, suite: 60 };\nfunction isoDate(value) {\n  const x = String(value ?? '').trim();\n  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(x)) return false;\n  const d = new Date(x + 'T00:00:00Z');\n  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === x;\n}\nfunction clock(m) { return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); }\nconst bookings = rows.map(r => {\n  const booking_id = String(r.booking_id).trim();\n  if (!/^BK-\\d+$/.test(booking_id) || seen.has(booking_id)) {\n    throw new Error('Invalid or duplicate booking_id: ' + booking_id + '. No plan written.');\n  }\n  seen.add(booking_id);\n  return {\n    booking_id, room: String(r.room ?? '').trim(), check_in: String(r.check_in ?? '').trim(),\n    check_out: String(r.check_out ?? '').trim(),\n    room_type: String(r.room_type ?? '').trim().toLowerCase(),\n    status: String(r.booking_status ?? '').trim().toUpperCase(),\n  };\n});\nconst overlap = new Set();\nconst confirmed = bookings.filter(b => b.status === 'CONFIRMED' && isoDate(b.check_in) && isoDate(b.check_out) && b.check_in < b.check_out && b.room);\nfor (let i=0; i<confirmed.length; i++) {\n  for (let j=i+1; j<confirmed.length; j++) {\n    const a=confirmed[i], b=confirmed[j];\n    if (a.room===b.room && a.check_in < b.check_out && b.check_in < a.check_out) {\n      overlap.add(a.booking_id); overlap.add(b.booking_id);\n    }\n  }\n}\nbookings.sort((a,b) => a.check_out.localeCompare(b.check_out) || a.room.localeCompare(b.room) || a.booking_id.localeCompare(b.booking_id));\nconst teamNext = new Map(); // one demo team; working window 11:00–15:00\nreturn bookings.map(b => {\n  const plan = {booking_id:b.booking_id, room:b.room, cleaning_date:isoDate(b.check_out)?b.check_out:'—', start:'—', end:'—', duration_min:0, task_status:'REVIEW', note:''};\n  if (b.status === 'CANCELLED') { plan.task_status='CANCELLED'; plan.note='Booking cancelled; no cleaning scheduled.'; }\n  else if (b.status === 'PENDING') { plan.task_status='ON_HOLD'; plan.note='Awaiting booking confirmation.'; }\n  else if (b.status !== 'CONFIRMED') plan.note='Unknown booking status.';\n  else if (!b.room || !isoDate(b.check_in) || !isoDate(b.check_out) || b.check_in >= b.check_out) plan.note='Missing room or invalid stay dates.';\n  else if (!durationByType[b.room_type]) plan.note='Unknown room type.';\n  else if (overlap.has(b.booking_id)) plan.note='Overlapping confirmed bookings in the same room.';\n  else {\n    const start = teamNext.get(b.check_out) ?? 660;\n    const duration = durationByType[b.room_type];\n    const end = start + duration;\n    if (end > 900) plan.note='No cleaning capacity before 15:00; review manually.';\n    else {\n      teamNext.set(b.check_out, end);\n      plan.start=clock(start); plan.end=clock(end); plan.duration_min=duration; plan.task_status='SCHEDULED';\n      plan.note='Team A • checkout cleaning';\n    }\n  }\n  return {json:plan};\n});"
+      }
+    },
+    {
+      "name": "Upsert Housekeeping Plan",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        720,
+        240
+      ],
+      "id": "52fd84d0-76e4-4a1b-9f00-000000000004",
+      "parameters": {
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_DEMO_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Housekeeping",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "booking_id"
+          ],
+          "schema": [
+            {
+              "id": "booking_id",
+              "displayName": "booking_id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "room",
+              "displayName": "room",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "cleaning_date",
+              "displayName": "cleaning_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "start",
+              "displayName": "start",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "end",
+              "displayName": "end",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "duration_min",
+              "displayName": "duration_min",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "task_status",
+              "displayName": "task_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "note",
+              "displayName": "note",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      }
+    },
+    {
+      "name": "Read Housekeeping Plan",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        960,
+        240
+      ],
+      "id": "52fd84d0-76e4-4a1b-9f01-000000000002",
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_DEMO_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Housekeeping",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "executeOnce": true
+    },
+    {
+      "name": "Prepare Calendar Events",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        240
+      ],
+      "id": "52fd84d0-76e4-4a1b-9f01-000000000003",
+      "parameters": {
+        "jsCode": "// Replace this with the ID of a SEPARATE test calendar, never your personal calendar.\nconst calendarId = 'PASTE_DEMO_CALENDAR_ID_HERE';\nif (!/^[^@\\s]+@group\\.calendar\\.google\\.com$/.test(calendarId)) {\n  throw new Error('Enter the ID of the dedicated Hotel Cleaning DEMO calendar first.');\n}\nconst base='https://www.googleapis.com/calendar/v3/calendars/'+encodeURIComponent(calendarId)+'/events';\nconst seen=new Set();\nreturn $input.all().filter(i=>String(i.json.booking_id??'').trim()).map(({json:r},i)=>{\n  const id=String(r.booking_id);\n  if (!/^BK-\\d+$/.test(id)||seen.has(id)) throw new Error('Invalid or duplicate booking ID '+id);\n  seen.add(id);\n  const eventId='hk'+id.slice(3);\n  const status=String(r.task_status);\n  if (!['SCHEDULED','CANCELLED','ON_HOLD','REVIEW'].includes(status)) throw new Error('Unknown status '+status);\n  let body=null;\n  if (status==='SCHEDULED') {\n    const day=String(r.cleaning_date);\n    const start=String(r.start),end=String(r.end);\n    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(day)|| !/^\\d{2}:\\d{2}$/.test(start)|| !/^\\d{2}:\\d{2}$/.test(end)|| start>=end) throw new Error('Invalid cleaning time for '+id);\n    body={\n      summary:'DEMO Reinigung • Zimmer '+String(r.room),\n      description:'Automatisch geplant | Buchung '+id+' | Team A',\n      start:{dateTime:day+'T'+start+':00',timeZone:'Europe/Berlin'},\n      end:{dateTime:day+'T'+end+':00',timeZone:'Europe/Berlin'},\n      transparency:'opaque',\n      reminders:{useDefault:false,overrides:[]},\n      extendedProperties:{private:{hotelDemo:'housekeeping-n8n',bookingId:id}},\n    };\n  }\n  return {json:{booking_id:id,room:String(r.room),status,eventId,base,url:base+'/'+eventId,body}};\n});"
+      }
+    },
+    {
+      "name": "Find Existing Demo Event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        240
+      ],
+      "id": "52fd84d0-76e4-4a1b-9f01-000000000004",
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleCalendarOAuth2Api",
+        "url": "={{ $json.url }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Decide Create or Update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        240
+      ],
+      "id": "52fd84d0-76e4-4a1b-9f01-000000000005",
+      "parameters": {
+        "jsCode": "const input=$input.all(), actions=[];\nfor(let i=0;i<input.length;i++){\n  const result=input[i].json, p=$('Prepare Calendar Events').itemMatching(i).json;\n  const code=Number(result.statusCode), old=result.body;\n  if (code!==200 && code!==404) throw new Error('Calendar lookup failed for '+p.booking_id+': HTTP '+code+'. Stop before writing.');\n  if (code===200) {\n    if(old?.extendedProperties?.private?.hotelDemo!=='housekeeping-n8n' || old?.extendedProperties?.private?.bookingId!==p.booking_id)\n      throw new Error('Existing event is not owned by the demo. No writes.');\n    if(old.status==='cancelled') throw new Error('Demo event was manually deleted. Restore it or create a fresh demo calendar.');\n  }\n  if(p.status==='SCHEDULED'){\n    const method=code===404?'POST':'PATCH';\n    const body=code===404?{...p.body,id:p.eventId}:p.body;\n    actions.push({json:{method,url:method==='POST'?p.base:p.url,body,booking_id:p.booking_id},pairedItem:{item:i}});\n  } else if(code===200) {\n    actions.push({json:{method:'PATCH',url:p.url,body:{\n      summary:'DEMO ['+p.status+'] • Zimmer '+p.room,\n      description:'Buchung '+p.booking_id+' | Kein aktiver Reinigungsauftrag.',\n      transparency:'transparent',reminders:{useDefault:false,overrides:[]}\n    },booking_id:p.booking_id},pairedItem:{item:i}});\n  }\n}\nreturn actions;"
+      }
+    },
+    {
+      "name": "Write Demo Calendar",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1920,
+        240
+      ],
+      "id": "52fd84d0-76e4-4a1b-9f01-000000000006",
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleCalendarOAuth2Api",
+        "method": "={{ $json.method }}",
+        "url": "={{ $json.url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      }
+    },
+    {
+      "name": "01 Booking to cleaning",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -40
+      ],
+      "id": "52fd84d0-76e4-4a1b-9f22-000000000001",
+      "parameters": {
+        "content": "## 01 • Bookings → Housekeeping\nReads the demo hotel bookings, validates stay dates and statuses, schedules checkout cleaning for Team A (11:00–15:00), and updates the plan by booking ID.\n\nTest data only. Change a booking status to CANCELLED rather than deleting the booking row.",
+        "height": 220,
+        "width": 920,
+        "color": 5
+      }
+    },
+    {
+      "name": "02 Sync cleaning calendar",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        940,
+        -40
+      ],
+      "id": "52fd84d0-76e4-4a1b-9f22-000000000002",
+      "parameters": {
+        "content": "## 02 • Housekeeping → Google Calendar\nRead the latest plan once; prepare event data, look up stable event IDs, create new entries or update existing entries. Cancellation releases the slot with a transparent status.\n\nSelect existing Google Sheets credentials in all three Sheets nodes and Google Calendar credentials in both HTTP Request nodes. Set the demo spreadsheet ID in all three Sheets nodes and the dedicated demo calendar ID in Prepare Calendar Events before running. No paid AI calls.",
+        "height": 220,
+        "width": 1220,
+        "color": 4
+      }
+    }
+  ],
+  "connections": {
+    "Manual Test": {
+      "main": [
+        [
+          {
+            "node": "Read Hotel Bookings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Hotel Bookings": {
+      "main": [
+        [
+          {
+            "node": "Validate & Schedule Cleaning",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Schedule Cleaning": {
+      "main": [
+        [
+          {
+            "node": "Upsert Housekeeping Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Housekeeping Plan": {
+      "main": [
+        [
+          {
+            "node": "Read Housekeeping Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Housekeeping Plan": {
+      "main": [
+        [
+          {
+            "node": "Prepare Calendar Events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Calendar Events": {
+      "main": [
+        [
+          {
+            "node": "Find Existing Demo Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Existing Demo Event": {
+      "main": [
+        [
+          {
+            "node": "Decide Create or Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Create or Update": {
+      "main": [
+        [
+          {
+            "node": "Write Demo Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Berlin"
+  },
+  "tags": []
+}
+
